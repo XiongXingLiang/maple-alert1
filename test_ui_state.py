@@ -77,7 +77,7 @@ class WindowsWidgetTest(unittest.TestCase):
         a=self.make_app()
         self.assertEqual(str(a.start_button['state']),'disabled')
         self.assertEqual(a.setup_button['text'],'1  选择监控区域')
-        self.assertEqual(self.root.title(),'冒险岛提醒V1.0（永久版）')
+        self.assertEqual(self.root.title(),'冒险岛提醒V1.1（地图关机版）')
 
     def test_settings_preserve_custom_values_and_reopen(self):
         cfg=dict(threshold=.91,region=dict(left=10,top=20,width=640,height=400))
@@ -220,6 +220,64 @@ class WindowsWidgetTest(unittest.TestCase):
         self.root.update()
         for w in [a.setup_button,a.start_button,a.score_label,a.threshold_label,a.reminder_label,a.recording_label,a.stop_recording_button,a.open_recordings_button]:
             self.assertLessEqual(w.winfo_rooty()+w.winfo_height(),self.root.winfo_rooty()+self.root.winfo_height())
+
+    def map_app(self):
+        from map_shutdown import ShutdownController
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        a=self.make_app(dict(threshold=.8,region=dict(left=0,top=0,width=640,height=400),map_shutdown_region=dict(left=10,top=10,width=172,height=194)))
+        runner=Mock(return_value=SimpleNamespace(returncode=0,stderr='',stdout=''))
+        a.shutdown=ShutdownController(runner=runner,platform='win32',clock=lambda:100)
+        return a,runner
+
+    def test_map_shutdown_default_off_even_with_saved_region(self):
+        a,run=self.map_app()
+        self.assertFalse(a.map_enabled.get());self.assertFalse(a.map_active.is_set())
+        a.begin_map_shutdown(a.map_generation,1.)
+        run.assert_not_called()
+
+    def test_map_shutdown_requires_selected_minimap_region(self):
+        a=self.make_app();a.map_enabled.set(True);a.on_map_toggle()
+        self.assertFalse(a.map_enabled.get());self.assertFalse(a.map_active.is_set())
+
+    def test_confirmed_map_schedules_once_without_audio(self):
+        a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
+        with patch.object(self.alert,'notify') as notify:
+            a.begin_map_shutdown(a.map_generation,1.)
+            a.begin_map_shutdown(a.map_generation,1.)
+        notify.assert_not_called();self.assertEqual(run.call_count,1)
+        self.assertTrue(a.shutdown.pending)
+        self.assertEqual(str(a.cancel_shutdown_button['state']),'normal')
+
+    def test_stale_detection_and_stopped_monitor_cannot_schedule(self):
+        a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
+        a.begin_map_shutdown(a.map_generation-1,1.)
+        a.stop_event.set();a.begin_map_shutdown(a.map_generation,1.)
+        run.assert_not_called()
+
+    def test_cancel_disables_retrigger_until_user_rearms(self):
+        a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
+        generation=a.map_generation;a.begin_map_shutdown(generation,1.)
+        a.cancel_map_shutdown();self.assertFalse(a.map_enabled.get())
+        a.begin_map_shutdown(generation,1.)
+        self.assertEqual(run.call_count,2)
+        self.assertEqual(run.call_args.args[0][1:],['/a'])
+
+    def test_stop_cancels_owned_countdown(self):
+        a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
+        a.begin_map_shutdown(a.map_generation,1.);a.stop()
+        self.assertFalse(a.shutdown.pending);self.assertTrue(a.stop_event.is_set())
+        self.assertEqual(run.call_args.args[0][1:],['/a'])
+
+    def test_close_refuses_to_hide_if_cancel_failed(self):
+        from types import SimpleNamespace
+        a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
+        a.begin_map_shutdown(a.map_generation,1.)
+        run.return_value=SimpleNamespace(returncode=5,stderr='cancel failed',stdout='')
+        a.close();self.assertFalse(a.closing);self.assertTrue(a.shutdown.pending)
+        self.assertNotEqual(self.root.state(),'withdrawn')
+        run.return_value=SimpleNamespace(returncode=0,stderr='',stdout='')
+
 
 
 if __name__=='__main__':

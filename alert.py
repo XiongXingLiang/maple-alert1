@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / 'config.json'
 _toaster = None
-VERSION = '1.0'
+VERSION = '1.1'
 DEFAULT_THRESHOLD = 0.80
 DEFAULTS_REVISION = 'sound-threshold-080-v1'
 

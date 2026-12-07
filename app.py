@@ -11,8 +11,9 @@ from tkinter import ttk, messagebox
 
 import alert
 from recorder import ScreenRecorder
+from map_shutdown import MapConfirmation, ShutdownController, MAP_THRESHOLD, load_map_variants, map_score
 
-TITLE = "冒险岛提醒V1.0（永久版）"
+TITLE = "冒险岛提醒V1.1（地图关机版）"
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 
@@ -91,6 +92,12 @@ class App:
         self.worker = None
         self.recorder = ScreenRecorder(lambda kind, data: self.events.put((kind, data)))
         self.record_on_alarm = tk.BooleanVar(value=True)
+        self.map_enabled = tk.BooleanVar(value=False)
+        self.map_active = threading.Event()
+        self.map_generation = 0
+        self.map_region = None
+        self.shutdown = ShutdownController()
+        self.map_status = tk.StringVar(value='地图关机未开启')
         self.recording_status = tk.StringVar(value="本地录屏 · 720p / 目标30 FPS")
         self.monitor_region = None
         self.busy = False
@@ -177,6 +184,18 @@ class App:
         self.stop_recording_button.pack(side='right')
         self.open_recordings_button = ttk.Button(body, text='打开录屏文件夹', style='Quiet.TButton', command=self.open_recordings)
         self.open_recordings_button.pack(anchor='w', pady=(self.px(6),0))
+        map_box = ttk.Frame(body)
+        map_box.pack(fill='x', pady=(self.px(14), 0))
+        self.map_checkbox = ttk.Checkbutton(map_box, text='进入林中之城后，60秒倒计时强制关机', variable=self.map_enabled, command=self.on_map_toggle)
+        self.map_checkbox.pack(anchor='w')
+        map_actions = ttk.Frame(map_box)
+        map_actions.pack(fill='x', pady=(self.px(6), 0))
+        self.map_region_button = ttk.Button(map_actions, text='选择小地图区域', command=self.select_map_region)
+        self.map_region_button.pack(side='left')
+        self.cancel_shutdown_button = ttk.Button(map_actions, text='取消关机', command=self.cancel_map_shutdown, state='disabled')
+        self.cancel_shutdown_button.pack(side='right')
+        ttk.Label(map_box, textvariable=self.map_status, style='Muted.TLabel', wraplength=self.px(500)).pack(anchor='w', pady=(self.px(6), 0))
+        ttk.Label(map_box, text='默认关闭 · 每次启动需手动开启 · 不播放警告音 · 将强制关闭未保存程序', style='Muted.TLabel', wraplength=self.px(500)).pack(anchor='w')
         self.first_hint = ttk.Label(body, text='请先选择监控区域', style='Muted.TLabel')
         self.first_hint.pack(anchor='w', pady=(self.px(10), 0))
         footer = ttk.Frame(root, style='Footer.TFrame', padding=(self.px(26), self.px(12)))
@@ -189,6 +208,7 @@ class App:
                 self.threshold.set(str(cfg.get('threshold', .80)))
                 self.configured = 'region' in cfg
                 self.record_on_alarm.set(bool(cfg.get('record_on_alarm', True)))
+                self.map_region = cfg.get('map_shutdown_region')
             except (ValueError, OSError):
                 self.feedback.set('配置无法读取，请重新选择监控区域。')
         if not self.record_on_alarm.get():
@@ -214,6 +234,8 @@ class App:
             self.first_hint.pack_forget()
         elif not self.first_hint.winfo_manager():
             self.first_hint.pack(anchor='w', pady=(self.px(10), 0))
+        self.map_region_button.configure(state='disabled' if running or self.busy or self.recorder.active or self.shutdown.pending else 'normal')
+        self.cancel_shutdown_button.configure(state='normal' if self.shutdown.pending else 'disabled')
         self.stop_recording_button.configure(state='normal' if self.recorder.active and not self.closing else 'disabled')
         for widget in [self.threshold_entry, self.check_button]:
             if widget is not None and widget.winfo_exists():
@@ -289,6 +311,8 @@ class App:
                 cfg=json.loads(alert.CONFIG.read_text(encoding='utf-8'))
                 cfg['threshold']=value
                 cfg['record_on_alarm']=self.record_on_alarm.get()
+                if self.map_region is not None:
+                    cfg['map_shutdown_region']=dict(self.map_region)
                 self.write_config(cfg)
             if not self.recorder.active:
                 self.recording_status.set('本地录屏 · 720p / 目标30 FPS' if self.record_on_alarm.get() else '报警自动录屏已关闭')
@@ -331,6 +355,8 @@ class App:
         cfg=json.loads(alert.CONFIG.read_text(encoding='utf-8'))
         cfg['threshold']=self.threshold_value()
         cfg['record_on_alarm']=self.record_on_alarm.get()
+        if self.map_region is not None:
+            cfg['map_shutdown_region']=dict(self.map_region)
         self.write_config(cfg)
         return alert.load()
 
@@ -375,6 +401,8 @@ class App:
             cfg=config_for_region(region)
             cfg['threshold']=self.threshold_value()
             cfg['record_on_alarm']=self.record_on_alarm.get()
+            if self.map_region is not None:
+                cfg['map_shutdown_region']=dict(self.map_region)
             load_variants(region,cfg['scales'])
             self.write_config(cfg)
             self.configured=True
@@ -438,10 +466,25 @@ class App:
     def monitor_loop(self,cfg,templates):
         try:
             gate=alert.Gate(cfg['hits'],cfg['misses'],cfg['cooldown'])
+            map_guard=MapConfirmation()
+            map_variants=None
+            last_map_check=float('-inf')
+            generation=-1
             with alert.mss.mss() as sct:
                 self.events.put(('running',None))
                 while not self.stop_event.is_set():
                     started=time.monotonic()
+                    if not self.map_active.is_set() or generation != self.map_generation:
+                        map_guard.reset()
+                        generation=self.map_generation
+                    if self.map_active.is_set() and cfg.get('map_shutdown_region') and started-last_map_check >= .5:
+                        if map_variants is None:
+                            map_variants=load_map_variants()
+                        last_map_check=started
+                        confidence=map_score(alert.capture(sct,cfg['map_shutdown_region']),map_variants)
+                        self.events.put(('map_score',(generation,confidence)))
+                        if map_guard.update(confidence>=MAP_THRESHOLD,time.monotonic()):
+                            self.events.put(('map_shutdown',(generation,confidence)))
                     value=alert.score(alert.capture(sct,cfg['region']),templates,cfg['threshold'])
                     self.events.put(('score',(value,cfg['threshold'])))
                     if gate.update(value>=cfg['threshold'],time.monotonic()):
@@ -454,11 +497,88 @@ class App:
             self.events.put(('done',None))
 
     def stop(self):
+        if not self.cancel_map_shutdown():
+            return
         self.stop_event.set();self.stopping=True;self.render_state()
 
     def test(self):
         errors=alert.notify()
         self.feedback.set('测试提醒已发送，请检查声音与通知。' if not errors else '；'.join(errors))
+
+    def on_map_toggle(self):
+        if not self.map_enabled.get():
+            self.cancel_map_shutdown()
+            return
+        if self.map_region is None:
+            self.map_enabled.set(False)
+            self.map_status.set('请先选择小地图区域，需包含地图名称和下方小地图轮廓。')
+            return
+        self.map_generation+=1
+        self.map_active.set()
+        self.map_status.set('已开启地图关机 · 开始监控后生效 · 确认林中之城后静默倒计时60秒')
+
+    def cancel_map_shutdown(self):
+        try:
+            self.shutdown.cancel()
+        except Exception as exc:
+            self.map_enabled.set(True)
+            self.map_status.set('取消失败，关机可能仍在倒计时：'+str(exc))
+            self.feedback.set(str(exc))
+            self.cancel_shutdown_button.configure(state='normal')
+            return False
+        self.map_active.clear()
+        self.map_enabled.set(False)
+        self.map_generation+=1
+        self.map_status.set('地图关机已关闭；再次使用需手动开启。')
+        self.cancel_shutdown_button.configure(state='disabled')
+        return True
+
+    def begin_map_shutdown(self,generation,confidence):
+        if (generation!=self.map_generation or not self.map_active.is_set() or
+                self.stop_event.is_set() or self.worker is None or self.shutdown.pending or confidence<MAP_THRESHOLD):
+            return
+        try:
+            if self.shutdown.schedule():
+                # Allow the local recording to finalize during the 60-second countdown.
+                self.recorder.stop()
+                self.map_status.set('已确认林中之城 · 60秒后强制关机')
+                self.cancel_shutdown_button.configure(state='normal')
+        except Exception as exc:
+            self.feedback.set(str(exc))
+            self.map_status.set(str(exc))
+            if self.shutdown.pending:
+                self.cancel_shutdown_button.configure(state='normal')
+            else:
+                self.map_active.clear();self.map_enabled.set(False);self.map_generation+=1
+        # Intentionally no alert.notify(), messagebox or warning sound here.
+
+    def select_map_region(self):
+        if self.busy or self.worker is not None or self.recorder.active or self.shutdown.pending or not self.monitors:
+            return
+        self.cancel_map_shutdown()
+        self.busy=True;self.render_state();self.hide_for_capture()
+        self.root.after(350,lambda:self.finish_map_region(self.monitors[self.monitor_index]))
+
+    def finish_map_region(self,screen):
+        try:
+            with alert.mss.mss() as sct:
+                frame=alert.capture(sct,screen)
+            box=select_rectangle(self.root,frame,'框选左上角小地图：必须包含地图名和整个小地图；Enter确认')
+            if box is None:
+                return
+            x,y,w,h=box
+            if w<120 or h<120:
+                raise ValueError('小地图区域过小，请包含地图名称和下方完整小地图。')
+            self.map_region=dict(left=screen['left']+x,top=screen['top']+y,width=w,height=h)
+            if alert.CONFIG.exists():
+                cfg=json.loads(alert.CONFIG.read_text(encoding='utf-8'))
+                cfg['map_shutdown_region']=dict(self.map_region)
+                self.write_config(cfg)
+            self.map_status.set('小地图区域已保存。勾选地图关机后生效；无需当前位于目标地图。')
+        except Exception as exc:
+            self.error(exc)
+        finally:
+            self.busy=False;self.restore_after_capture();self.render_state()
 
     def open_recordings(self):
         try:
@@ -514,7 +634,7 @@ class App:
                 elif kind=='target':
                     if self.detected != data:
                         self.detected=data;self.render_state()
-                elif kind=='alert' and not self.stop_event.is_set():
+                elif kind=='alert' and not self.stop_event.is_set() and not self.shutdown.pending:
                     self.record_alarm()
                     notification_errors=alert.notify()
                     if notification_errors:
@@ -522,6 +642,11 @@ class App:
                     self.detected=True
                     self.last_reminder.set('最近提醒：'+time.strftime('%H:%M:%S'))
                     self.render_state()
+                elif kind=='map_score':
+                    if data[0]==self.map_generation and self.map_active.is_set() and not self.shutdown.pending:
+                        self.map_status.set('地图置信度 %.3f / %.2f · 连续确认2秒后开始关机倒计时'%(data[1],MAP_THRESHOLD))
+                elif kind=='map_shutdown':
+                    self.begin_map_shutdown(*data)
                 elif kind=='recording':
                     self.recording_event(*data)
                 elif kind=='error' and not self.closing:
@@ -530,12 +655,17 @@ class App:
                     self.worker=None;self.stopping=False;self.detected=False;self.render_state()
         except queue.Empty:
             pass
+        if self.shutdown.pending:
+            self.map_status.set('已确认林中之城 · %d 秒后强制关机（未保存内容会丢失）'%self.shutdown.remaining())
         if self.closing and self.worker is None and not self.recorder.active and self.events.empty():
             self.root.destroy();return
         self.poll_job=self.root.after(50,self.poll)
 
     def close(self):
         if self.busy:
+            return
+        if not self.cancel_map_shutdown():
+            self.root.deiconify()
             return
         self.closing=True;self.stop_event.set();self.recorder.stop();self.root.withdraw()
         if self.worker is None and not self.recorder.active:
@@ -596,6 +726,8 @@ def build_self_test():
             roi = frame[200:200+h, x:x+w]
             roi[mask > 0] = (0, 255, 0)
         assert alert.score(frame, variants) > 0.88
+        map_reference=alert.cv2.imdecode(np.fromfile(str(ASSETS/'map-forest-reference.png'),dtype=np.uint8),alert.cv2.IMREAD_COLOR)
+        assert map_score(map_reference,load_map_variants())>=MAP_THRESHOLD
         from recorder import codec_self_test
         codec_self_test()
         root = tk.Tk()
@@ -603,6 +735,8 @@ def build_self_test():
         for name in ['app-icon.png', 'app-icon-48.png', 'app-icon.ico']:
             assert (ASSETS / name).exists(), name
         app = App(root)
+        assert not app.map_enabled.get()
+        assert not app.shutdown.pending
         assert app.window_icon is not None
         assert app.status.get() in ['尚未选择监控区域', '已就绪']
         root.update_idletasks()

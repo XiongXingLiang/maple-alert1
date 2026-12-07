@@ -1,4 +1,4 @@
-name: Build MapleAlert V1.0 Permanent
+name: Build MapleAlert V1.1 Map Shutdown
 on:
   push:
   workflow_dispatch:
@@ -24,11 +24,11 @@ jobs:
       - name: Measure recording throughput and real Windows capture
         run: python benchmark_recording.py
       - name: Build Windows program with application icon
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MapleAlert-1.0-Permanent --icon assets/app-icon.ico --add-data "assets;assets" --add-data "COPYRIGHT.txt;." --collect-all windows_toasts --collect-all winrt --collect-all av app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MapleAlert-1.1-MapShutdown --icon assets/app-icon.ico --add-data "assets;assets" --add-data "COPYRIGHT.txt;." --collect-all windows_toasts --collect-all winrt --collect-all av app.py
       - name: Smoke test packaged application
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath "dist/MapleAlert-1.0-Permanent.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $process = Start-Process -FilePath "dist/MapleAlert-1.1-MapShutdown.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             Get-Content "$env:TEMP/MapleAlert-build-error.txt" -ErrorAction SilentlyContinue
             throw "Packaged app self-test failed"
@@ -41,6 +41,7 @@ jobs:
           import shutil
           shutil.copyfile('COPYRIGHT.txt', 'dist/COPYRIGHT.txt')
           shutil.copyfile('RECORDING_README.txt', 'dist/RECORDING_README.txt')
+          shutil.copyfile('MAP_SHUTDOWN_README.txt', 'dist/MAP_SHUTDOWN_README.txt')
           root = Path('dist/THIRD_PARTY_LICENSES')
           root.mkdir(exist_ok=True)
           for distribution in metadata.distributions():
@@ -56,11 +57,12 @@ jobs:
       - name: Upload Windows download
         uses: actions/upload-artifact@v4
         with:
-          name: MapleAlert-1.0-Permanent-BuiltinRecorderV2-Windows-x64
+          name: MapleAlert-1.1-MapShutdown-Windows-x64
           path: |
-            dist/MapleAlert-1.0-Permanent.exe
+            dist/MapleAlert-1.1-MapShutdown.exe
             dist/COPYRIGHT.txt
             dist/RECORDING_README.txt
+            dist/MAP_SHUTDOWN_README.txt
             dist/THIRD_PARTY_LICENSES/
             dist/recording-performance.json
             dist/recording-demo-720p.mp4
