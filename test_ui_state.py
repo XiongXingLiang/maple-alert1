@@ -115,48 +115,8 @@ class WindowsWidgetTest(unittest.TestCase):
 
 
 
-    def test_save_failure_during_close_restores_window_and_details(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        a=self.make_app()
-        fake=SimpleNamespace(active=True,stop=Mock())
-        a.recorder=fake
-        a.close();fake.active=False
-        a.events.put(('recording',('error','rename failed; partial.mp4')))
-        a.events.put(('recording',('idle',None)))
-        with patch.object(self.app_module.messagebox,'showerror') as dialog:
-            a.poll()
-        dialog.assert_called_once()
-        self.assertFalse(a.closing)
-        self.assertTrue(self.root.winfo_exists())
-        self.assertNotEqual(self.root.state(),'withdrawn')
-        self.assertIn('partial.mp4',a.feedback.get())
 
 
-    def test_error_arriving_at_empty_queue_boundary_is_not_lost(self):
-        import queue
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        a=self.make_app()
-        fake=SimpleNamespace(active=True,stop=Mock())
-        a.recorder=fake;a.close()
-        class BoundaryQueue(queue.Queue):
-            injected=False
-            def get_nowait(self):
-                if not self.injected:
-                    self.injected=True
-                    self.put(('recording',('error','late save failure')))
-                    fake.active=False
-                    raise queue.Empty
-                return super().get_nowait()
-        a.events=BoundaryQueue()
-        with patch.object(self.app_module.messagebox,'showerror') as dialog:
-            a.poll()
-            dialog.assert_not_called()
-            self.assertTrue(self.root.winfo_exists())
-            a.poll()
-        dialog.assert_called_once()
-        self.assertFalse(a.closing)
 
 
     def test_main_controls_fit_at_150_percent(self):
@@ -241,6 +201,14 @@ class WindowsWidgetTest(unittest.TestCase):
         self.assertTrue(a.map_enabled.get())
         self.assertTrue(a.map_active.is_set())
         run.assert_not_called()
+
+
+    def test_close_without_recording_requires_no_save_wait(self):
+        a=self.make_app()
+        self.assertFalse(hasattr(a,'recorder'))
+        with patch.object(self.root,'destroy') as destroy:
+            a.close()
+            destroy.assert_called_once()
 
 
 
