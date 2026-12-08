@@ -77,7 +77,7 @@ class WindowsWidgetTest(unittest.TestCase):
         a=self.make_app()
         self.assertEqual(str(a.start_button['state']),'disabled')
         self.assertEqual(a.setup_button['text'],'1  选择监控区域')
-        self.assertEqual(self.root.title(),'冒险岛提醒V1.1（地图关机版）')
+        self.assertEqual(self.root.title(),'冒险岛提醒V1.2（无录屏版）')
 
     def test_settings_preserve_custom_values_and_reopen(self):
         cfg=dict(threshold=.91,region=dict(left=10,top=20,width=640,height=400))
@@ -111,43 +111,9 @@ class WindowsWidgetTest(unittest.TestCase):
         self.assertEqual(a.threshold.get(),'0.93');self.assertFalse(a.busy)
         self.assertNotEqual(a.settings_window.state(),'withdrawn')
 
-    def test_recording_status_displays_measured_fps(self):
-        a=self.make_app()
-        a.recording_event('active',(4,None,0))
-        self.assertIn('—',a.recording_status.get())
-        a.recording_event('active',(65,23.6,8))
-        self.assertIn('01:05',a.recording_status.get())
-        self.assertIn('实际 24 FPS',a.recording_status.get())
 
-    def test_sound_test_does_not_start_recording(self):
-        a=self.make_app()
-        with patch.object(self.alert,'notify',return_value=[]), patch.object(a.recorder,'start') as start:
-            a.test()
-        start.assert_not_called()
 
-    def test_alarm_starts_recording_and_failure_does_not_block_sound(self):
-        a=self.make_app()
-        a.monitor_region=dict(left=0,top=0,width=640,height=400)
-        a.events.put(('alert',None))
-        with patch.object(a.recorder,'start',side_effect=OSError('disk full')) as start, patch.object(self.alert,'notify',return_value=[]) as notify:
-            a.poll()
-        start.assert_called_once_with(a.monitor_region)
-        notify.assert_called_once()
-        self.assertIn('录屏失败',a.recording_status.get())
-        self.assertIn('disk full',a.feedback.get())
-        self.assertTrue(a.detected)
 
-    def test_close_waits_for_recording_finalization(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        a=self.make_app()
-        fake=SimpleNamespace(active=True,stop=Mock())
-        a.recorder=fake
-        a.close()
-        fake.stop.assert_called_once()
-        self.assertTrue(a.closing)
-        self.assertTrue(self.root.winfo_exists())
-        fake.active=False
 
     def test_save_failure_during_close_restores_window_and_details(self):
         from types import SimpleNamespace
@@ -166,14 +132,6 @@ class WindowsWidgetTest(unittest.TestCase):
         self.assertNotEqual(self.root.state(),'withdrawn')
         self.assertIn('partial.mp4',a.feedback.get())
 
-    def test_close_drains_already_queued_recording_failure(self):
-        a=self.make_app()
-        a.events.put(('recording',('error','pending save failure')))
-        with patch.object(self.app_module.messagebox,'showerror') as dialog:
-            a.close()
-        dialog.assert_called_once()
-        self.assertFalse(a.closing)
-        self.assertTrue(self.root.winfo_exists())
 
     def test_error_arriving_at_empty_queue_boundary_is_not_lost(self):
         import queue
@@ -200,17 +158,11 @@ class WindowsWidgetTest(unittest.TestCase):
         dialog.assert_called_once()
         self.assertFalse(a.closing)
 
-    def test_recording_preference_survives_save(self):
-        cfg=dict(threshold=.91,region=dict(left=0,top=0,width=640,height=400),record_on_alarm=False)
-        a=self.make_app(cfg)
-        self.assertFalse(a.record_on_alarm.get())
-        a.save_settings()
-        self.assertFalse(json.loads(self.config_path.read_text())['record_on_alarm'])
 
     def test_main_controls_fit_at_150_percent(self):
         a=self.make_app(scale=1.5)
         self.root.update()
-        for w in [a.setup_button,a.start_button,a.settings_button,a.score_label,a.threshold_label,a.reminder_label,a.recording_label,a.stop_recording_button,a.open_recordings_button]:
+        for w in [a.setup_button,a.start_button,a.settings_button,a.score_label,a.threshold_label,a.reminder_label]:
             self.assertGreater(w.winfo_width(),20)
             self.assertLessEqual(w.winfo_rootx()+w.winfo_width(),self.root.winfo_rootx()+self.root.winfo_width())
             self.assertLessEqual(w.winfo_rooty()+w.winfo_height(),self.root.winfo_rooty()+self.root.winfo_height())
@@ -218,7 +170,7 @@ class WindowsWidgetTest(unittest.TestCase):
     def test_main_controls_fit_at_125_percent(self):
         a=self.make_app(scale=1.25)
         self.root.update()
-        for w in [a.setup_button,a.start_button,a.score_label,a.threshold_label,a.reminder_label,a.recording_label,a.stop_recording_button,a.open_recordings_button]:
+        for w in [a.setup_button,a.start_button,a.score_label,a.threshold_label,a.reminder_label]:
             self.assertLessEqual(w.winfo_rooty()+w.winfo_height(),self.root.winfo_rooty()+self.root.winfo_height())
 
     def map_app(self):
@@ -236,9 +188,6 @@ class WindowsWidgetTest(unittest.TestCase):
         a.begin_map_shutdown(a.map_generation,1.)
         run.assert_not_called()
 
-    def test_map_shutdown_requires_selected_minimap_region(self):
-        a=self.make_app();a.map_enabled.set(True);a.on_map_toggle()
-        self.assertFalse(a.map_enabled.get());self.assertFalse(a.map_active.is_set())
 
     def test_confirmed_map_schedules_once_without_audio(self):
         a,run=self.map_app();a.map_enabled.set(True);a.on_map_toggle();a.worker=object()
@@ -277,6 +226,21 @@ class WindowsWidgetTest(unittest.TestCase):
         a.close();self.assertFalse(a.closing);self.assertTrue(a.shutdown.pending)
         self.assertNotEqual(self.root.state(),'withdrawn')
         run.return_value=SimpleNamespace(returncode=0,stderr='',stdout='')
+
+
+    def test_checkbox_without_region_opens_region_selection(self):
+        a=self.make_app()
+        with patch.object(a,'select_map_region') as select:
+            a.map_checkbox.invoke()
+        select.assert_called_once_with(arm_after=True)
+        self.assertFalse(a.map_active.is_set())
+
+    def test_checkbox_with_region_can_be_checked(self):
+        a,run=self.map_app()
+        a.map_checkbox.invoke()
+        self.assertTrue(a.map_enabled.get())
+        self.assertTrue(a.map_active.is_set())
+        run.assert_not_called()
 
 
 

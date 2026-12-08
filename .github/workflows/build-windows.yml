@@ -1,4 +1,4 @@
-name: Build MapleAlert V1.1 Map Shutdown
+name: Build MapleAlert V1.2 No Recording
 on:
   push:
   workflow_dispatch:
@@ -21,14 +21,12 @@ jobs:
         run: python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
       - name: Test reminders and Windows UI
         run: python -m unittest discover -v
-      - name: Measure recording throughput and real Windows capture
-        run: python benchmark_recording.py
       - name: Build Windows program with application icon
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MapleAlert-1.1-MapShutdown --icon assets/app-icon.ico --add-data "assets;assets" --add-data "COPYRIGHT.txt;." --collect-all windows_toasts --collect-all winrt --collect-all av app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MapleAlert-1.2-NoRecording --icon assets/app-icon.ico --add-data "assets;assets" --add-data "COPYRIGHT.txt;." --collect-all windows_toasts --collect-all winrt app.py
       - name: Smoke test packaged application
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath "dist/MapleAlert-1.1-MapShutdown.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $process = Start-Process -FilePath "dist/MapleAlert-1.2-NoRecording.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             Get-Content "$env:TEMP/MapleAlert-build-error.txt" -ErrorAction SilentlyContinue
             throw "Packaged app self-test failed"
@@ -40,7 +38,6 @@ jobs:
           import importlib.metadata as metadata
           import shutil
           shutil.copyfile('COPYRIGHT.txt', 'dist/COPYRIGHT.txt')
-          shutil.copyfile('RECORDING_README.txt', 'dist/RECORDING_README.txt')
           shutil.copyfile('MAP_SHUTDOWN_README.txt', 'dist/MAP_SHUTDOWN_README.txt')
           root = Path('dist/THIRD_PARTY_LICENSES')
           root.mkdir(exist_ok=True)
@@ -57,13 +54,10 @@ jobs:
       - name: Upload Windows download
         uses: actions/upload-artifact@v4
         with:
-          name: MapleAlert-1.1-MapShutdown-Windows-x64
+          name: MapleAlert-1.2-NoRecording-Windows-x64
           path: |
-            dist/MapleAlert-1.1-MapShutdown.exe
+            dist/MapleAlert-1.2-NoRecording.exe
             dist/COPYRIGHT.txt
-            dist/RECORDING_README.txt
             dist/MAP_SHUTDOWN_README.txt
             dist/THIRD_PARTY_LICENSES/
-            dist/recording-performance.json
-            dist/recording-demo-720p.mp4
           if-no-files-found: error
